@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b5d3b">
+<title>Which village is this?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Telugu:wght@500;700&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f1e8;--ink:#1d2a24;--muted:#5b6b62;--sign:#0b5d3b;--signtext:#fff;--line:#b9b5a4;--amber:#f2b705;--card:#fffdf6}
+@media (prefers-color-scheme:dark){:root{--bg:#10140f;--ink:#eef1e6;--muted:#9aa89e;--sign:#0f6b45;--line:#3c4a40;--card:#182019}}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font-family:"Atkinson Hyperlegible","Noto Sans Telugu",system-ui,sans-serif;padding:env(safe-area-inset-top,0px) 16px calc(env(safe-area-inset-bottom,0px) + 16px)}
+main{max-width:460px;margin:0 auto}
+header{padding:18px 0 10px}
+h1{font-size:1.15rem;margin:0}
+#status{color:var(--muted);font-size:.9rem;margin:4px 0 0;min-height:1.3em}
+.route{position:relative;margin:14px 0 18px;padding-left:34px}
+.route::before{content:"";position:absolute;left:11px;top:14px;bottom:14px;border-left:4px dashed var(--line)}
+.stop{position:relative;padding:12px 0}
+.stop::before{content:"";position:absolute;left:-30px;top:20px;width:14px;height:14px;border-radius:50%;background:var(--bg);border:3px solid var(--muted)}
+.stop .tag{font-size:.9rem;color:var(--muted)}
+.stop .name{font-size:1.6rem;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.stop .alt{color:var(--muted);font-size:.95rem}
+.stop .d{font-size:1rem;font-weight:700}
+.stop.empty .name{color:var(--muted);font-weight:500;font-size:1.05rem}
+.here{background:var(--sign);color:var(--signtext);border:3px solid var(--signtext);outline:3px solid var(--sign);border-radius:10px;padding:16px 16px 14px;margin:10px 0}
+.here::before{background:var(--amber);border-color:var(--amber);left:-34px;width:18px;height:18px;top:22px;box-shadow:0 0 0 4px var(--bg)}
+.here .tag,.here .alt{color:#d6ecdf}
+.here .name{font-size:2.3rem}
+.bar{display:flex;gap:10px}
+button{flex:1;font:inherit;font-weight:700;padding:14px;border-radius:10px;border:2px solid var(--sign);background:var(--sign);color:#fff}
+button.alt2{background:transparent;color:var(--ink);border-color:var(--line)}
+button:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.meta{margin-top:14px;color:var(--muted);font-size:.9rem;display:flex;justify-content:space-between}
+footer{margin-top:18px;color:var(--muted);font-size:.8rem}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Which village is this?</h1>
+    <p id="status">Tap Start to find where you are.</p>
+  </header>
+
+  <section class="route" aria-live="polite">
+    <div class="stop empty" id="next"><div class="tag">Next village</div><div class="name">–</div></div>
+    <div class="stop here" id="now"><div class="tag">You are near</div><div class="name">–</div></div>
+    <div class="stop empty" id="prev"><div class="tag">Previous village</div><div class="name">–</div></div>
+  </section>
+
+  <div class="bar">
+    <button id="go">Start</button>
+    <button id="demo" class="alt2">Try demo</button>
+  </div>
+  <div class="meta"><span id="hd">Heading: –</span><span id="sp">Speed: –</span></div>
+  <footer>Village names come from OpenStreetMap. Direction is worked out from how you are moving, so keep going a little before Next and Previous appear.</footer>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const rad=d=>d*Math.PI/180;
+let villages=[],fetched=null,last=null,heading=null,watchId=null,demoTimer=null,mode=null,wake=null;
+
+function dist(a,b,c,d){const x=rad(c-a),y=rad(d-b),h=Math.sin(x/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(y/2)**2;return 12742000*Math.asin(Math.sqrt(h))}
+function bearing(a,b,c,d){const y=Math.sin(rad(d-b))*Math.cos(rad(c)),x=Math.cos(rad(a))*Math.sin(rad(c))-Math.sin(rad(a))*Math.cos(rad(c))*Math.cos(rad(d-b));return(Math.atan2(y,x)*180/Math.PI+360)%360}
+const off=b=>Math.abs(((b-heading+540)%360)-180);
+const fmt=m=>m<1000?Math.max(10,Math.round(m/10)*10)+" m":(m/1000).toFixed(1)+" km";
+const status=t=>$("status").textContent=t;
+const compass=h=>["north","north-east","east","south-east","south","south-west","west","north-west"][Math.round(h/45)%8];
+
+async function loadVillages(lat,lon){
+  try{const c=JSON.parse(localStorage.getItem("vcache")||"null");
+    if(c&&dist(lat,lon,c.lat,c.lon)<8000&&Date.now()-c.t<6048e5){villages=c.v;fetched={lat:c.lat,lon:c.lon};return}}catch(e){}
+  status("Loading nearby villages…");
+  const q=`[out:json][timeout:25];node[place~"^(village|town|city)$"](around:25000,${lat},${lon});out;`;
+  const r=await fetch("https://overpass-api.de/api/interpreter",{method:"POST",body:"data="+encodeURIComponent(q)});
+  const j=await r.json();
+  villages=j.elements.filter(e=>e.tags&&e.tags.name).map(e=>{const t=e.tags;
+    return{name:t["name:te"]||t.name,alt:t["name:te"]?(t["name:en"]||t.name):(t["name:en"]&&t["name:en"]!==t.name?t["name:en"]:""),lat:e.lat,lon:e.lon}});
+  fetched={lat,lon};
+  try{localStorage.setItem("vcache",JSON.stringify({lat,lon,t:Date.now(),v:villages}))}catch(e){}
+}
+
+function paint(id,v,tag,showD){
+  const el=$(id);el.classList.toggle("empty",!v);
+  el.innerHTML=`<div class="tag">${tag}</div>`+(v?`<div class="name">${v.name}</div>${v.alt?`<div class="alt">${v.alt}</div>`:""}<div class="d">${fmt(v.d)} ${showD||""}</div>`:`<div class="name">${tag==="You are near"?"–":"Not known yet"}</div>`);
+}
+
+function render(lat,lon){
+  if(!villages.length){status("No villages found nearby.");return}
+  const list=villages.map(v=>({...v,d:dist(lat,lon,v.lat,v.lon),b:bearing(lat,lon,v.lat,v.lon)})).sort((a,b)=>a.d-b.d);
+  const cur=list[0],rest=list.slice(1);
+  let nx=null,pv=null;
+  if(heading!==null){nx=rest.find(v=>off(v.b)<70)||null;pv=rest.find(v=>off(v.b)>110)||null}
+  paint("now",cur,"You are near");
+  paint("next",nx,"Next village","ahead");
+  paint("prev",pv,"Previous village","behind");
+  $("hd").textContent=heading===null?"Heading: –":"Heading: "+compass(heading);
+  status(heading===null?"Location found. Keep moving to see next and previous.":"Updated "+new Date().toLocaleTimeString());
+}
+
+async function onPos(lat,lon,hdg,speed){
+  if(speed!=null&&!isNaN(speed))$("sp").textContent="Speed: "+Math.round(speed*3.6)+" km/h";
+  if(last){if(dist(last.lat,last.lon,lat,lon)>25){heading=bearing(last.lat,last.lon,lat,lon);last={lat,lon}}}else last={lat,lon};
+  if(hdg!=null&&!isNaN(hdg)&&speed>1.5)heading=hdg;
+  if(mode==="live"&&(!fetched||dist(lat,lon,fetched.lat,fetched.lon)>10000)){
+    try{await loadVillages(lat,lon)}catch(e){status("Could not load village names. Check your internet connection.");return}
+  }
+  render(lat,lon);
+}
+
+async function start(){
+  stop();mode="live";
+  if(!navigator.geolocation){status("This browser cannot read your location.");return}
+  try{wake=await navigator.wakeLock.request("screen")}catch(e){}
+  status("Finding your location…");$("go").textContent="Stop";
+  watchId=navigator.geolocation.watchPosition(
+    p=>onPos(p.coords.latitude,p.coords.longitude,p.coords.heading,p.coords.speed),
+    e=>status(e.code===1?"Location is blocked. Allow location for this site in browser settings.":"Could not get location. Move to open sky and try again."),
+    {enableHighAccuracy:true,maximumAge:2000,timeout:30000});
+}
+function stop(){
+  if(watchId!==null)navigator.geolocation.clearWatch(watchId);
+  clearInterval(demoTimer);watchId=null;mode=null;last=null;heading=null;
+  try{wake&&wake.release()}catch(e){}
+  $("go").textContent="Start";
+}
+function demo(){
+  stop();mode="demo";$("go").textContent="Stop";
+  villages=[1,2,3,4,5,6].map(i=>({name:"Sample village "+i,alt:"demo data",lat:17.004+(i%2)*.004,lon:82+i*.03}));
+  let lon=82.0;
+  demoTimer=setInterval(()=>{lon+=.003;if(lon>82.2)lon=82.0;onPos(17.0,lon,null,8.3)},700);
+}
+$("go").onclick=()=>watchId!==null||demoTimer?(stop(),status("Stopped.")):start();
+$("demo").onclick=demo;
+</script>
+</body>
+</html>
